@@ -1,0 +1,12 @@
+[project]
+name = "beauty-open"
+version = "0.1.0"
+description = "Open skincare & cosmetics catalog API built from Open Beauty Facts and EU CosIng"
+requires-python = ">=3.11"
+dependencies = ["fastapi>=0.115", "uvicorn>=0.30"]
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[tool.uv]
+package = false
