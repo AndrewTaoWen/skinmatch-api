@@ -101,7 +101,10 @@ def test_unknown_product_is_404():
 
 # ------------------------------------------------------------------ ingredients
 
-@pytest.mark.parametrize("q,expected", [("glycerin", "glycerin"), ("water", "aqua"), ("1,2-hexanediol", "1-2-hexanediol")])
+@pytest.mark.parametrize("q,expected", [
+    ("glycerin", "glycerin"), ("water", "aqua"), ("1,2-hexanediol", "1-2-hexanediol"),
+    ("fragrance", "parfum"), ("Fragrance (Parfum)", "parfum"), ("flavor", "aroma"),
+])
 def test_ingredient_search_exact_first(q, expected):
     assert client.get("/v1/ingredients/search", params={"q": q}).json()["data"][0]["id"] == expected
 
@@ -182,3 +185,42 @@ def test_bad_source_is_400():
 
 def test_us_color_alias():
     assert client.get("/v1/ingredients/search", params={"q": "FD&C Yellow No. 5"}).json()["data"][0]["id"] == "ci-19140"
+
+
+def test_has_eu_status_finds_products_with_banned_ingredients():
+    page = client.get("/v1/products", params={"has_eu_status": "prohibited", "limit": 3}).json()
+    assert page["data"]
+    for summary in page["data"]:
+        assert "prohibited" in client.get(f"/v1/products/{summary['id']}").json()["eu_flags"]
+
+
+def test_openapi_documents_product_schema():
+    schemas = client.get("/openapi.json").json()["components"]["schemas"]
+    for name in ("Product", "ProductSummary", "ProductIngredient", "IngredientRef", "ReportedChemical", "Ingredient", "EuRegulation"):
+        assert name in schemas
+    assert "kind" in schemas["ProductIngredient"]["properties"]
+
+
+@pytest.mark.parametrize("ing,status", [
+    ("ci-19140", "colorant"), ("titanium-dioxide", "colorant"), ("titanium-dioxide", "uv_filter"),
+    ("limonene", "restricted"), ("benzophenone-3", "uv_filter"), ("zinc-pyrithione", "prohibited"),
+])
+def test_eu_status_links(ing, status):
+    assert status in client.get(f"/v1/ingredients/{ing}").json()["eu_status"]
+
+
+@pytest.mark.parametrize("ing,wrong", [
+    ("4-hydroxybenzoic-acid", "prohibited"),  # was linked to the Bisphenol A ban by a "4,4'-..." fragment
+    ("2-heptylcyclopentanone", "prohibited"),  # was linked to bans by a "2" fragment
+    ("citric-acid", "preservative"),  # only appears in the silver citrate mixture entry
+    ("glycerin", "prohibited"),
+])
+def test_no_false_eu_links(ing, wrong):
+    assert wrong not in client.get(f"/v1/ingredients/{ing}").json()["eu_status"]
+
+
+def test_without_filters_imply_an_ingredient_list():
+    page = client.get("/v1/products", params={"without_ingredient": "parfum", "limit": 100}).json()
+    assert page["data"] and all(p["ingredient_count"] > 0 for p in page["data"])
+    page = client.get("/v1/products", params={"without_ingredient": "parfum", "has_ingredients_list": False, "limit": 5}).json()
+    assert all(p["ingredient_count"] == 0 for p in page["data"])

@@ -16,13 +16,17 @@ uv run pytest -q              # end-to-end tests against the built catalog
 
 Set `BEAUTY_API_KEYS="k1,k2"` to require an `x-api-key` header on `/v1` routes.
 
+**Field reference and 12 worked use cases** (barcode scanning, free-from filters, US sunscreen
+actives, EU compliance screening, routine analysis, ...): [docs/products.md](docs/products.md).
+The same field descriptions are in the OpenAPI schema at `/docs`.
+
 ## Endpoints
 
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/` , `/health` | Discovery, build stats, sources and licenses |
 | GET | `/v1/products/search?q=` | Brand, company and name search, last word is a prefix (autocomplete) |
-| GET | `/v1/products` | Filter: `brand`, `category`, `country`, `source`, `has_ingredient`, `without_ingredient`, `without_eu_status`, `has_ingredients_list`, `has_image`, `discontinued`; cursor pagination |
+| GET | `/v1/products` | Filter: `brand`, `category`, `country`, `source`, `has_ingredient`, `without_ingredient`, `has_eu_status`, `without_eu_status`, `has_ingredients_list`, `has_image`, `discontinued`; cursor pagination |
 | GET | `/v1/products/{id}` | Full product: ordered ingredients (`kind: active/inactive` on US drug labels), each linked to the dictionary with EU status, `eu_flags`, `reported_chemicals` (California), `sources` and `source_urls` |
 | GET | `/v1/products/barcode/{barcode}` | GTIN/EAN/UPC lookup across every barcode a product has (UPC-A and EAN-13 with a leading 0 are the same) |
 | POST | `/v1/products/batch` | Up to 50 ids in one call, with `not_found` |
@@ -49,9 +53,9 @@ US sunscreens without oxybenzone, from FDA labels
 | • Open Beauty Facts | 54,839 (global, mostly EU), with images |
 | • openFDA OTC labels | 11,259 US sunscreens, acne, antiperspirant, anti-dandruff, toothpaste and skin-protectant products, plus 149 labels merged into Open Beauty Facts products by barcode |
 | • California CSCP | 36,972 US products (brand, company, category, reported chemicals) |
-| Ingredients | 22,286 dictionary entries (CosIng-derived) + 759 frequent label names not in it (`verified: false`) |
+| Ingredients | 22,286 dictionary entries (CosIng-derived) + 757 frequent label names not in it (`verified: false`) |
 | Label items resolved to an ingredient | 91% |
-| Ingredients with EU annex entries | 811 |
+| Ingredients with EU annex entries | 770 |
 
 ## Sources and licenses
 
@@ -73,7 +77,8 @@ Your app's code and its own data stay yours. `/health` and `/` carry the attribu
    name, translations, INN name and a few everyday aliases (`water` → `aqua`, `fragrance` → `parfum`)
    go into a name index.
 2. **EU status**: each CosIng annex row is linked to dictionary entries by glossary name, or by CAS
-   when the row has exactly one CAS number. Annex II rows that ban a substance only in some form
+   when the row has exactly one CAS number and its text also names the ingredient (a wrong CAS in
+   the dictionary can't create a false link). Annex II rows that ban a substance only in some form
    ("if it contains > 0.1 % butadiene", "when used in hair dye", "(nano)") get
    `prohibited_conditional`, not `prohibited`.
 3. **Products**: ingredient text is split on top-level commas (not `1,2-hexanediol`), "may contain"

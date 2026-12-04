@@ -54,6 +54,7 @@ ALIASES = {
     "vitamin e": "tocopherol", "pyrithione zinc": "zinc-pyrithione", "ensulizole": "phenylbenzimidazole-sulfonic-acid",
     "aluminium chlorohydrate": "aluminum-chlorohydrate", "white petrolatum": "petrolatum",
     "fragrance parfum": "parfum", "titanium dioxide ci 77891": "titanium-dioxide",
+    "flavor": "aroma", "flavour": "aroma", "flavor aroma": "aroma", "aroma flavor": "aroma", "natural flavor": "aroma",
     "butyrospermum parkii shea butter": "butyrospermum-parkii-butter", "shea butter": "butyrospermum-parkii-butter",
     # US FD&C / D&C color names -> Colour Index
     "blue 1": "ci-42090", "fd c blue no 1": "ci-42090", "fd c blue 1": "ci-42090",
@@ -336,8 +337,11 @@ def load_ingredients(con: sqlite3.Connection) -> tuple[dict[str, str], dict[str,
 
     for alias, target in ALIASES.items():
         if target in seen_slugs:
-            name_index.setdefault(norm(alias), target)
-    name_index.pop("", None)
+            # Aliases win over dictionary stubs, e.g. a bare "fragrance" entry with no CosIng data.
+            name_index[norm(alias)] = target
+    # Drop keys too short to identify anything ("2", "4" from translated names like "4-...").
+    for k in [k for k in name_index if len(k) < 3 or not re.search(r"[a-z]", k)]:
+        del name_index[k]
     con.executemany("INSERT INTO ingredients (id, inci_name, cosing_ref, cas, einecs, inn_name, functions, description, restriction, wikidata, synonyms) VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
     con.executemany("INSERT INTO ingredient_names VALUES (?,?)", name_index.items())
     con.executemany("INSERT INTO ingredients_fts VALUES (?,?)", fts_rows)
@@ -347,6 +351,7 @@ def load_ingredients(con: sqlite3.Connection) -> tuple[dict[str, str], dict[str,
 
 def load_regulations(con: sqlite3.Connection, name_index: dict[str, str], cas_index: dict[str, str]) -> None:
     total = 0
+    inci = dict(con.execute("SELECT id, inci_name FROM ingredients"))
     for annex, status in ANNEXES.items():
         text = (RAW / f"cosing_annex_{annex}.csv").read_text(encoding="utf-8", errors="replace")
         rows = list(csv.reader(io.StringIO(text)))
@@ -383,15 +388,29 @@ def load_regulations(con: sqlite3.Connection, name_index: dict[str, str], cas_in
                 get(r, "Wording of conditions of use and warnings"),
                 get(r, "CMR"),
             )
-            name_parts = [names] if re.search(r"\(and\)", names, re.I) else re.split(r"\s*[/;,]\s*", names)
+            if re.search(r"\(and\)", names, re.I):
+                name_parts = [names]
+            else:
+                # Keep "4,4'-isopropylidenediphenol" whole. "TITANIUM DIOXIDE/CI 77891" is two names, but
+                # in "STYRENE/ACRYLATES COPOLYMER" the slash is part of one polymer name.
+                name_parts = []
+                for part in split_top_level(names):
+                    name_parts.append(part)
+                    if "/" in part and not re.search(r"polymer", part, re.I):
+                        name_parts.extend(re.split(r"\s*/\s*", part))
             for n in name_parts:
-                ing = name_index.get(norm(n))
+                key = norm(n)
+                if len(key) < 4 or not re.search(r"[a-z]{2}", key):
+                    continue  # fragments like "2" or "4" are not names
+                ing = name_index.get(key)
                 if ing:
                     out.setdefault((ing, annex, ref), (ing, *record, "name"))
             cas_numbers = re.findall(r"\d{2,7}-\d{2}-\d", get(r, "CAS Number"))
-            if len(cas_numbers) == 1:  # multi-CAS rows are groups or mixtures; too loose to match on
+            # CAS only for single-substance rows, and only when the entry text also names the
+            # ingredient: one bad CAS in the dictionary would otherwise flag an unrelated ingredient.
+            if len(cas_numbers) == 1:
                 ing = cas_index.get(cas_numbers[0])
-                if ing:
+                if ing and norm(inci.get(ing, "")) in norm(f"{substance} {names}"):
                     out.setdefault((ing, annex, ref), (ing, *record, "cas"))
         con.executemany("INSERT INTO ingredient_regulations VALUES (?,?,?,?,?,?,?,?,?,?,?)", out.values())
         print(f"  annex {annex:>3} ({status}): {len(rows) - hi - 1:,} entries -> {len(out):,} ingredient links")
@@ -442,9 +461,9 @@ def load_obf() -> list[dict]:
                 barcodes=[b for b in [barcode_norm(code)] if b],
                 brand=(d.get("brands") or "").split(",")[0].strip() or None,
                 quantity=d.get("quantity") or None,
-                categories=sorted({strip_prefix(t).lower() for t in d.get("categories_tags") or []}),
-                countries=sorted({strip_prefix(t).lower() for t in d.get("countries_tags") or []}),
-                labels=sorted({strip_prefix(t).lower() for t in d.get("labels_tags") or []}),
+                categories=sorted({slug(strip_prefix(t)) for t in d.get("categories_tags") or []} - {""}),
+                countries=sorted({slug(strip_prefix(t)) for t in d.get("countries_tags") or []} - {""}),
+                labels=sorted({slug(strip_prefix(t)) for t in d.get("labels_tags") or []} - {""}),
                 image_url=image_url(d),
                 itext=itext or None,
                 items=[(raw, may, None) for raw, may in parse_ingredients_text(itext)] if itext else [],

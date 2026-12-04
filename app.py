@@ -20,6 +20,10 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from schemas import (
+    BatchResponse, Error, Ingredient, IngredientSearchResponse, Product, ProductPage, ProductSearchResponse,
+)
+
 DB_PATH = Path(os.environ.get("BEAUTY_DB", Path(__file__).resolve().parent / "data" / "beauty.sqlite"))
 API_KEYS = {k.strip() for k in os.environ.get("BEAUTY_API_KEYS", "").split(",") if k.strip()}
 EU_STATUSES = ("prohibited", "prohibited_conditional", "restricted", "colorant", "preservative", "uv_filter")
@@ -58,8 +62,10 @@ app = FastAPI(
     title="Open Beauty Catalog API",
     version="0.1.0",
     description="Skincare & cosmetics products and INCI ingredients built from open data "
-    "(Open Beauty Facts, EU CosIng). Data is ODbL: attribute and share alike.",
+    "(Open Beauty Facts, openFDA, California CSCP, EU CosIng). Data is ODbL: attribute and share alike. "
+    "Field reference and use cases: docs/products.md.",
 )
+ERRORS = {400: {"model": Error}, 401: {"model": Error}, 404: {"model": Error}}
 
 
 # --------------------------------------------------------------------------- plumbing
@@ -242,7 +248,7 @@ def health(con: sqlite3.Connection = Depends(db)) -> dict:
 v1 = Depends(require_key)
 
 
-@app.get("/v1/products/search", tags=["products"], dependencies=[v1])
+@app.get("/v1/products/search", tags=["products"], dependencies=[v1], response_model=ProductSearchResponse, responses=ERRORS)
 def search_products(
     q: str = Query(..., min_length=1, description="Brand, company and/or product name words; last word matches as a prefix"),
     limit: int = Query(10, ge=1, le=50),
@@ -259,15 +265,17 @@ def search_products(
     return {"data": [product_summary(r) for r in rows]}
 
 
-@app.get("/v1/products", tags=["products"], dependencies=[v1])
+@app.get("/v1/products", tags=["products"], dependencies=[v1], response_model=ProductPage, responses=ERRORS)
 def list_products(
     brand: str | None = Query(None, description="Exact brand, case-insensitive"),
-    category: str | None = Query(None, description="Category tag, e.g. 'shampoos', 'face-creams'"),
+    category: str | None = Query(None, description="Category tag, e.g. 'shampoos', 'facial-creams', 'sunscreen'"),
     country: str | None = Query(None, description="Country tag, e.g. 'france', 'united-states'"),
     has_ingredient: str | None = Query(None, description="Comma-separated ingredient ids that must all be present"),
     without_ingredient: str | None = Query(None, description="Comma-separated ingredient ids that must be absent"),
+    has_eu_status: str | None = Query(None, description=f"Comma-separated EU statuses; product must contain an ingredient with any of them: {', '.join(EU_STATUSES)}"),
     without_eu_status: str | None = Query(None, description=f"Comma-separated EU statuses to exclude: {', '.join(EU_STATUSES)}"),
-    has_ingredients_list: bool | None = Query(None, description="Only products with (true) or without (false) an ingredient list"),
+    has_ingredients_list: bool | None = Query(None, description="Only products with (true) or without (false) an ingredient list. "
+                                              "Defaults to true when a without_* filter is used."),
     has_image: bool | None = Query(None),
     source: str | None = Query(None, description=f"Comma-separated sources: {', '.join(PRODUCT_SOURCES)}"),
     discontinued: bool | None = Query(None, description="Only discontinued (true) or current (false) products"),
@@ -291,15 +299,19 @@ def list_products(
     for ing in split_csv(without_ingredient):
         where.append("p.id NOT IN (SELECT product_id FROM product_ingredients WHERE ingredient_id = ?)")
         args.append(ing)
-    statuses = split_csv(without_eu_status)
-    if bad := [s for s in statuses if s not in EU_STATUSES]:
-        raise HTTPException(400, f"unknown eu status {bad}; expected one of {list(EU_STATUSES)}")
-    if statuses:
-        marks = ",".join("?" * len(statuses))
-        where.append(f"""p.id NOT IN (SELECT pi.product_id FROM product_ingredients pi
-                         JOIN ingredient_regulations r ON r.ingredient_id = pi.ingredient_id
-                         WHERE r.status IN ({marks}))""")
-        args.extend(statuses)
+    for value, op in ((has_eu_status, "IN"), (without_eu_status, "NOT IN")):
+        statuses = split_csv(value)
+        if bad := [s for s in statuses if s not in EU_STATUSES]:
+            raise HTTPException(400, f"unknown eu status {bad}; expected one of {list(EU_STATUSES)}")
+        if statuses:
+            marks = ",".join("?" * len(statuses))
+            where.append(f"""p.id {op} (SELECT pi.product_id FROM product_ingredients pi
+                             JOIN ingredient_regulations r ON r.ingredient_id = pi.ingredient_id
+                             WHERE r.status IN ({marks}))""")
+            args.extend(statuses)
+    if has_ingredients_list is None and (without_ingredient or without_eu_status):
+        # A product with no ingredient list would pass every "without" filter; "free from X" needs a list.
+        has_ingredients_list = True
     if has_ingredients_list is not None:
         where.append("p.ingredient_count > 0" if has_ingredients_list else "p.ingredient_count = 0")
     if has_image is not None:
@@ -326,7 +338,7 @@ def list_products(
     return {"data": [product_summary(r) for r in rows], "next_cursor": rows[-1]["_rowid"] if more else None}
 
 
-@app.get("/v1/products/barcode/{barcode}", tags=["products"], dependencies=[v1])
+@app.get("/v1/products/barcode/{barcode}", tags=["products"], dependencies=[v1], response_model=Product, responses=ERRORS)
 def product_by_barcode(barcode: str, con: sqlite3.Connection = Depends(db)) -> dict:
     digits = re.sub(r"\D", "", barcode)
     if not digits:
@@ -346,7 +358,7 @@ class BatchRequest(BaseModel):
     ids: list[str] = Field(..., min_length=1, max_length=50)
 
 
-@app.post("/v1/products/batch", tags=["products"], dependencies=[v1])
+@app.post("/v1/products/batch", tags=["products"], dependencies=[v1], response_model=BatchResponse, responses=ERRORS)
 def products_batch(body: BatchRequest, con: sqlite3.Connection = Depends(db)) -> dict:
     ids = list(dict.fromkeys(body.ids))
     marks = ",".join("?" * len(ids))
@@ -357,7 +369,7 @@ def products_batch(body: BatchRequest, con: sqlite3.Connection = Depends(db)) ->
     }
 
 
-@app.get("/v1/products/{product_id}", tags=["products"], dependencies=[v1])
+@app.get("/v1/products/{product_id}", tags=["products"], dependencies=[v1], response_model=Product, responses=ERRORS)
 def get_product(product_id: str, con: sqlite3.Connection = Depends(db)) -> dict:
     r = con.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
     if not r:
@@ -367,7 +379,7 @@ def get_product(product_id: str, con: sqlite3.Connection = Depends(db)) -> dict:
 
 # --------------------------------------------------------------------------- ingredients
 
-@app.get("/v1/ingredients/search", tags=["ingredients"], dependencies=[v1])
+@app.get("/v1/ingredients/search", tags=["ingredients"], dependencies=[v1], response_model=IngredientSearchResponse, responses=ERRORS)
 def search_ingredients(
     q: str = Query(..., min_length=1, description="INCI name, synonym or translation; last word matches as a prefix"),
     limit: int = Query(10, ge=1, le=50),
@@ -385,7 +397,7 @@ def search_ingredients(
     return {"data": [ingredient_summary(r) for r in ordered[:limit]]}
 
 
-@app.get("/v1/ingredients/{ingredient_id}", tags=["ingredients"], dependencies=[v1])
+@app.get("/v1/ingredients/{ingredient_id}", tags=["ingredients"], dependencies=[v1], response_model=Ingredient, responses=ERRORS)
 def get_ingredient(ingredient_id: str, con: sqlite3.Connection = Depends(db)) -> dict:
     r = con.execute("SELECT * FROM ingredients WHERE id = ?", (ingredient_id,)).fetchone()
     if not r:
