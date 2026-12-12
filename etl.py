@@ -253,7 +253,9 @@ def candidate_keys(raw: str) -> list[str]:
         outer = re.sub(r"\(.*?\)", "", s)
         keys.append(norm(outer))
         keys.extend(norm(x) for x in re.findall(r"\((.*?)\)", s))
-    if "/" in s:
+    # "TITANIUM DIOXIDE/CI 77891" lists two names for one ingredient, but in "STYRENE/ACRYLATES
+    # COPOLYMER" the slash is part of the polymer's name: its halves are other ingredients.
+    if "/" in s and not re.search(r"polymer", s, re.I):
         keys.extend(norm(x) for x in s.split("/"))
     seen, out = set(), []
     for k in keys:

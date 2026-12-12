@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Iterator
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -65,14 +66,16 @@ app = FastAPI(
     "(Open Beauty Facts, openFDA, California CSCP, EU CosIng). Data is ODbL: attribute and share alike. "
     "Field reference and use cases: docs/products.md.",
 )
-ERRORS = {400: {"model": Error}, 401: {"model": Error}, 404: {"model": Error}}
+ERRORS = {400: {"model": Error}, 401: {"model": Error}, 404: {"model": Error}, 422: {"model": Error}}
 
 
 # --------------------------------------------------------------------------- plumbing
 
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
-    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    # FastAPI may run this dependency and the endpoint on different worker threads. Each request
+    # still gets its own read-only connection, so sharing it across those threads is safe.
+    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, check_same_thread=False)
     con.row_factory = sqlite3.Row
     try:
         yield con
@@ -94,6 +97,15 @@ def require_key(x_api_key: str | None = Header(default=None)) -> None:
 async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
     code = {400: "bad_request", 401: "unauthorized", 404: "not_found", 422: "invalid_request"}.get(exc.status_code, "error")
     return JSONResponse({"error": {"code": code, "message": exc.detail}}, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    # Same {"error": ...} shape as every other error, instead of FastAPI's default {"detail": [...]}
+    problems = "; ".join(
+        f"{'.'.join(str(part) for part in e['loc'][1:]) or e['loc'][0]}: {e['msg']}" for e in exc.errors()
+    )
+    return JSONResponse({"error": {"code": "invalid_request", "message": problems}}, status_code=422)
 
 
 def fts_query(q: str) -> str:

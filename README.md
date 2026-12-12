@@ -12,6 +12,7 @@ dictionary, and EU regulatory status for each ingredient. Same endpoint shape as
 uv run python etl.py          # builds data/beauty.sqlite (~210 MB) in ~15 s
 uv run uvicorn app:app        # http://127.0.0.1:8000/docs
 uv run pytest -q              # end-to-end tests against the built catalog
+uv run pytest -q test_small_catalog.py   # tests on a tiny built-in catalog, no download needed
 ```
 
 Set `BEAUTY_API_KEYS="k1,k2"` to require an `x-api-key` header on `/v1` routes.
